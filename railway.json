@@ -1,8 +1,7 @@
 {
   "$schema": "https://railway.com/railway.schema.json",
   "deploy": {
-    "preDeployCommand": ["python manage.py migrate --noinput && python manage.py ensure_admin"],
-    "startCommand": "python manage.py collectstatic --noinput && gunicorn clash_app.wsgi --bind 0.0.0.0:$PORT --workers 2 --log-file -",
+    "startCommand": "python manage.py migrate --noinput && python manage.py ensure_admin && python manage.py collectstatic --noinput && gunicorn clash_app.wsgi --bind 0.0.0.0:$PORT --workers 2 --log-file -",
     "healthcheckPath": "/login/",
     "restartPolicyType": "ON_FAILURE"
   }

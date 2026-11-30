@@ -32,7 +32,7 @@ Tests: `$env:DEBUG="1"; .venv\Scripts\python manage.py test monitor`
    - Postgres variable reference: `DATABASE_URL=${{Postgres.DATABASE_URL}}`, if Railway didn't add it
 5. Under **Settings → Networking**, click **Generate Domain**.
 
-`railway.json` runs the migrations and `ensure_admin` before each deploy, then starts gunicorn.
+`railway.json`'s start command runs the migrations, `ensure_admin` and `collectstatic`, then starts gunicorn.
 
 Random string helper: `python -c "import secrets; print(secrets.token_urlsafe(40))"`
 
