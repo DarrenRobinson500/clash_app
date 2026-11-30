@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Clash{% endblock %}</title>
+  <style>
+    :root {
+      --bg: #f6f5f2; --card: #ffffff; --text: #1f1d1a; --muted: #6b665e;
+      --border: #e2ded6; --accent: #b4561c; --ok: #2f7d4a; --warn: #b8860b; --bad: #b3261e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #171614; --card: #211f1c; --text: #ece8e1; --muted: #a39d93;
+        --border: #36322d; --accent: #e08a4f; --ok: #5cb97b; --warn: #e0b341; --bad: #ef6b62;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text);
+           font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    header { display: flex; align-items: center; justify-content: space-between;
+             padding: 12px 16px; border-bottom: 1px solid var(--border); }
+    header h1 { font-size: 17px; margin: 0; }
+    main { max-width: 900px; margin: 0 auto; padding: 16px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+            padding: 14px 16px; margin-bottom: 14px; }
+    .card h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em;
+               color: var(--muted); margin: 0 0 8px; }
+    button, input { font: inherit; }
+    button { background: none; border: 1px solid var(--border); color: var(--text);
+             border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+    .muted { color: var(--muted); }
+  </style>
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header>
+    <h1>Clash</h1>
+    {% if user.is_authenticated %}
+      <form method="post" action="{% url 'logout' %}">{% csrf_token %}<button type="submit">Log out</button></form>
+    {% endif %}
+  </header>
+  <main>{% block content %}{% endblock %}</main>
+</body>
+</html>

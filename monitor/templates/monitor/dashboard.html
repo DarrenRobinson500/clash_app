@@ -1,0 +1,85 @@
+{% extends "monitor/base.html" %}
+{% block title %}Clash status{% endblock %}
+{% block head %}
+<style>
+  .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .summary div span { display: block; font-size: 12px; color: var(--muted); }
+  .summary div strong { font-size: 16px; }
+  .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
+          border: 1px solid currentColor; }
+  .pill.ok { color: var(--ok); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); }
+  pre { margin: 0; overflow-x: auto; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+</style>
+{% endblock %}
+{% block content %}
+<div class="card">
+  <h2>Bot</h2>
+  <div class="summary">
+    <div><span>Connection</span><strong id="seen" class="pill">waiting…</strong></div>
+    <div><span>Account</span><strong id="account">—</strong></div>
+    <div><span>Location</span><strong id="location">—</strong></div>
+    <div><span>Activity</span><strong id="activity">—</strong></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Status</h2>
+  <pre id="status_lines" class="muted">No status received yet.</pre>
+</div>
+
+<p class="muted" id="updated"></p>
+
+<script>
+  // Polls the latest snapshot. Everything is written with textContent, so
+  // nothing the bot sends is ever interpreted as HTML.
+  const POLL_MS = 15000;
+  const STALE_S = 180;   // no report for 3 min -> warn
+  const DEAD_S = 900;    // 15 min -> offline
+
+  const el = id => document.getElementById(id);
+  let lastReceived = null;
+
+  function ago(seconds) {
+    if (seconds < 60) return `${Math.round(seconds)}s ago`;
+    if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
+    return `${(seconds / 3600).toFixed(1)}h ago`;
+  }
+
+  function renderSeen() {
+    const seen = el("seen");
+    if (!lastReceived) { seen.textContent = "no reports"; seen.className = "pill bad"; return; }
+    const age = (Date.now() - lastReceived.getTime()) / 1000;
+    seen.textContent = `seen ${ago(age)}`;
+    seen.className = "pill " + (age < STALE_S ? "ok" : age < DEAD_S ? "warn" : "bad");
+  }
+
+  async function poll() {
+    try {
+      const response = await fetch("{% url 'latest' %}", { headers: { "Accept": "application/json" } });
+      if (response.redirected || response.status === 401 || response.status === 403) {
+        location.reload();  // session expired -> login page
+        return;
+      }
+      const { snapshot } = await response.json();
+      if (snapshot) {
+        const d = snapshot.data || {};
+        lastReceived = new Date(snapshot.received);
+        el("account").textContent = d.account || "unknown";
+        el("location").textContent = d.location || "unknown";
+        el("activity").textContent = d.activity || "—";
+        const lines = Array.isArray(d.status_lines) ? d.status_lines : [];
+        el("status_lines").textContent = lines.length ? lines.join("\n") : "No status lines.";
+        el("status_lines").className = lines.length ? "" : "muted";
+      }
+      el("updated").textContent = "Checked " + new Date().toLocaleTimeString();
+    } catch (e) {
+      el("updated").textContent = "Couldn't reach the server — retrying.";
+    }
+    renderSeen();
+  }
+
+  poll();
+  setInterval(poll, POLL_MS);
+  setInterval(renderSeen, 5000);
+</script>
+{% endblock %}
