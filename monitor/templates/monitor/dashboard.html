@@ -11,6 +11,22 @@
   .pill.idle { color: var(--muted); }
   pre { margin: 0; overflow-x: auto; font: 13px/1.5 ui-monospace, Consolas, monospace; }
 
+  .table-wrap { overflow-x: auto; }
+  .status { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .status th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted);
+               padding: 0 12px 6px 0; white-space: nowrap; }
+  .status th.num, .status td.num { text-align: right; }
+  .status td { padding: 6px 12px 6px 0; border-top: 1px solid var(--border); white-space: nowrap; }
+  .status td.base strong { font-weight: 600; }
+  .status td.base span { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  .meter { display: inline-flex; align-items: center; gap: 6px; }
+  .meter i { display: block; width: 44px; height: 5px; border-radius: 3px; background: var(--border);
+             overflow: hidden; }
+  .meter i b { display: block; height: 100%; background: var(--accent); }
+  .meter.full i b { background: var(--ok); }
+  .meter.low i b { background: var(--warn); }
+  .status td.next { white-space: normal; min-width: 120px; color: var(--muted); }
+
   .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--border);
           margin-bottom: 10px; }
   .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0;
@@ -36,7 +52,7 @@
 {% block content %}
 <div class="card">
   <h2>Status</h2>
-  <pre id="status_lines" class="muted">No status received yet.</pre>
+  <div id="status" class="muted">No status received yet.</div>
 </div>
 
 <div class="card">
@@ -220,6 +236,70 @@
     }
   }
 
+  // ---- Status table ----
+  // Rows: {account, base, build, research, gold, elixir, dark, overall, next}.
+  // Times are ISO strings (null = unknown), counted down here so they stay
+  // current between reports. Resources are fractions of capacity (null = not read).
+  const LOW = 0.8;  // below this the bot goes attacking for that base
+  let statusRows = null;
+  let statusLines = [];
+
+  function untilText(iso) {
+    if (!iso) return { text: "Unknown", cls: "muted" };
+    const when = new Date(iso);
+    const minutes = Math.round((when - Date.now()) / 60000);
+    const title = when.toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+    if (minutes <= 0) return { pill: "Ready", cls: "ok", title };
+    const d = Math.floor(minutes / 1440), h = Math.floor(minutes % 1440 / 60), m = minutes % 60;
+    return { text: d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`, title };
+  }
+
+  function timeCell(iso) {
+    const t = untilText(iso);
+    const cell = make("td", { title: t.title || "" });
+    if (t.pill) cell.append(make("span", { className: `pill ${t.cls}`, textContent: t.pill }));
+    else { cell.textContent = t.text; if (t.cls) cell.className = t.cls; }
+    return cell;
+  }
+
+  function pctCell(value, colour = false) {
+    if (value === null || value === undefined) return make("td", { className: "num muted", textContent: "—" });
+    const pct = Math.round(value * 100);
+    const bar = make("b");
+    bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+    const cls = colour ? (value >= LOW ? " full" : " low") : "";
+    return make("td", { className: "num" }, [
+      make("span", { className: "meter" + cls }, [make("span", { textContent: `${pct}%` }), make("i", {}, [bar])]),
+    ]);
+  }
+
+  function renderStatus() {
+    const box = el("status");
+    if (!Array.isArray(statusRows)) {
+      // A bot that hasn't been restarted only sends the plain text lines
+      box.className = statusLines.length ? "" : "muted";
+      box.replaceChildren(statusLines.length ? make("pre", { textContent: statusLines.join("\n") })
+                                             : "No status received yet.");
+      return;
+    }
+    if (!statusRows.length) { box.className = "muted"; box.textContent = "No bases reported."; return; }
+    box.className = "table-wrap";
+    const head = ["Base", "Builder", "Lab", "Gold", "Elixir", "Dark", "Overall", "Next build"];
+    const numeric = new Set(["Gold", "Elixir", "Dark", "Overall"]);
+    const rows = statusRows.map(r => make("tr", {}, [
+      make("td", { className: "base" }, [make("strong", { textContent: r.account }),
+                                         make("span", { textContent: r.base === 2 ? "builder" : "home" })]),
+      timeCell(r.build),
+      timeCell(r.research),
+      pctCell(r.gold), pctCell(r.elixir), pctCell(r.dark), pctCell(r.overall, true),
+      make("td", { className: "next", textContent: r.next || "—" }),
+    ]));
+    box.replaceChildren(make("table", { className: "status" }, [
+      make("thead", {}, [make("tr", {}, head.map(h => make("th", { className: numeric.has(h) ? "num" : "", textContent: h })))]),
+      make("tbody", {}, rows),
+    ]));
+  }
+
   const STATUS_CLASS = { pending: "warn", claimed: "warn", done: "ok", failed: "bad", cancelled: "idle" };
   const STATUS_TEXT = { pending: "waiting", claimed: "running" };
 
@@ -265,9 +345,9 @@
         el("account").textContent = d.account || "unknown";
         el("location").textContent = d.location || "unknown";
         el("activity").textContent = d.activity || "—";
-        const lines = Array.isArray(d.status_lines) ? d.status_lines : [];
-        el("status_lines").textContent = lines.length ? lines.join("\n") : "No status lines.";
-        el("status_lines").className = lines.length ? "" : "muted";
+        statusLines = Array.isArray(d.status_lines) ? d.status_lines : [];
+        statusRows = Array.isArray(d.status) ? d.status : null;
+        renderStatus();
         renderActions(Array.isArray(d.actions) ? d.actions : [], Array.isArray(d.accounts) ? d.accounts : [],
                       d.account || null);
       }
@@ -284,5 +364,6 @@
 
   poll();
   setInterval(renderSeen, 5000);
+  setInterval(renderStatus, 30000);  // keep the countdowns current between polls
 </script>
 {% endblock %}
