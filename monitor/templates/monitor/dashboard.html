@@ -11,13 +11,14 @@
   .pill.idle { color: var(--muted); }
   pre { margin: 0; overflow-x: auto; font: 13px/1.5 ui-monospace, Consolas, monospace; }
 
-  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
-  .group { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
-  .group h3 { font-size: 13px; margin: 0 0 6px; }
-  .group table { border-collapse: collapse; width: 100%; }
-  .group td { padding: 3px 0; }
-  .group td:first-child { color: var(--muted); padding-right: 8px; white-space: nowrap; }
-  .group td button { margin: 0 4px 0 0; }
+  .action-grid { overflow-x: auto; }
+  .action-grid table { border-collapse: collapse; }
+  .action-grid th { font-size: 12px; font-weight: 600; color: var(--muted); text-align: left;
+                    padding: 0 14px 6px 0; }
+  .action-grid td { padding: 4px 14px 4px 0; white-space: nowrap;
+                    border-top: 1px solid var(--border); }
+  .action-grid td:first-child { color: var(--muted); }
+  .action-grid td button { margin: 0 4px 0 0; }
   .global { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
@@ -160,22 +161,23 @@
       groups.get(name).push(action);
     }
 
-    const grid = make("div", { className: "groups" });
-    for (const [name, groupActions] of groups) {
-      const rows = accounts.map(account => {
-        const cells = groupActions.map(action => {
-          const button = make("button", { type: "button", textContent: action.short || action.label });
+    // One table: a row per account, a column per group (Switch, Status, ...).
+    if (groups.size) {
+      const header = make("tr", {}, [make("th"),
+        ...[...groups.keys()].map(name => make("th", { textContent: name }))]);
+      const rows = accounts.map(account => make("tr", {}, [
+        make("td", { textContent: account }),
+        ...[...groups.values()].map(groupActions => make("td", {}, groupActions.map(action => {
+          const button = make("button", { type: "button", textContent: action.short || action.label,
+                                          title: action.label || "" });
           button.addEventListener("click", () => queue(action.id, account, button));
           return button;
-        });
-        return make("tr", {}, [make("td", { textContent: `${account}:` }), make("td", {}, cells)]);
-      });
-      grid.append(make("div", { className: "group" }, [
-        make("h3", { textContent: name }),
-        make("table", {}, [make("tbody", {}, rows)]),
+        }))),
+      ]));
+      box.append(make("div", { className: "action-grid" }, [
+        make("table", {}, [make("thead", {}, [header]), make("tbody", {}, rows)]),
       ]));
     }
-    box.append(grid);
 
     if (globals.length) {
       const row = make("div", { className: "global" });
