@@ -3,14 +3,17 @@ import json
 
 from django.conf import settings
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import JsonResponse
-from django.shortcuts import render
+from django.shortcuts import get_object_or_404, render
+from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Snapshot
+from .models import Command, Snapshot
 
 MAX_PAYLOAD_BYTES = 64 * 1024
+MAX_RESULT_CHARS = 2000
 
 
 def _bot_authorised(request):
@@ -23,25 +26,82 @@ def _bot_authorised(request):
     return hmac.compare_digest(header[len("Bearer "):], expected)
 
 
+def _json_body(request):
+    """Parsed JSON object from the request body, or a JsonResponse error."""
+    if len(request.body) > MAX_PAYLOAD_BYTES:
+        return None, JsonResponse({"error": "payload too large"}, status=413)
+    try:
+        data = json.loads(request.body or b"{}")
+    except (ValueError, UnicodeDecodeError):
+        return None, JsonResponse({"error": "invalid JSON"}, status=400)
+    if not isinstance(data, dict):
+        return None, JsonResponse({"error": "expected a JSON object"}, status=400)
+    return data, None
+
+
+def _unauthorised():
+    return JsonResponse({"error": "unauthorised"}, status=401)
+
+
+# ---- Bot API (token auth) ----
+
 @csrf_exempt  # authenticated by token, not by session cookie
 @require_POST
 def api_status(request):
     """Bot -> server: store one status snapshot."""
     if not _bot_authorised(request):
-        return JsonResponse({"error": "unauthorised"}, status=401)
-    if len(request.body) > MAX_PAYLOAD_BYTES:
-        return JsonResponse({"error": "payload too large"}, status=413)
-    try:
-        data = json.loads(request.body)
-    except (ValueError, UnicodeDecodeError):
-        return JsonResponse({"error": "invalid JSON"}, status=400)
-    if not isinstance(data, dict):
-        return JsonResponse({"error": "expected a JSON object"}, status=400)
-
+        return _unauthorised()
+    data, error = _json_body(request)
+    if error:
+        return error
     snapshot = Snapshot.objects.create(data=data)
     Snapshot.prune()
     return JsonResponse({"ok": True, "id": snapshot.id})
 
+
+@csrf_exempt
+@require_POST
+def api_claim(request):
+    """Bot -> server: claim the oldest pending command, if any.
+
+    One at a time: the bot runs it, reports the result, then claims the next,
+    so a cancel on the dashboard still works for everything behind it.
+    """
+    if not _bot_authorised(request):
+        return _unauthorised()
+    Command.expire_stale_claims()
+    with transaction.atomic():
+        command = (Command.objects.select_for_update()
+                   .filter(status=Command.PENDING).order_by("created").first())
+        if command is None:
+            return JsonResponse({"command": None})
+        command.status = Command.CLAIMED
+        command.claimed_at = timezone.now()
+        command.save(update_fields=["status", "claimed_at"])
+    return JsonResponse({"command": command.as_dict()})
+
+
+@csrf_exempt
+@require_POST
+def api_result(request, command_id):
+    """Bot -> server: report how a claimed command went."""
+    if not _bot_authorised(request):
+        return _unauthorised()
+    data, error = _json_body(request)
+    if error:
+        return error
+    command = get_object_or_404(Command, id=command_id)
+    if command.status != Command.CLAIMED:
+        return JsonResponse({"error": f"command is {command.status}, not claimed"}, status=409)
+    command.status = Command.DONE if data.get("ok") else Command.FAILED
+    command.result = str(data.get("message", ""))[:MAX_RESULT_CHARS]
+    command.finished_at = timezone.now()
+    command.save(update_fields=["status", "result", "finished_at"])
+    Command.prune()
+    return JsonResponse({"ok": True})
+
+
+# ---- Dashboard (login) ----
 
 def _snapshot_dict(snapshot):
     if snapshot is None:
@@ -57,5 +117,59 @@ def dashboard(request):
 @login_required
 @require_GET
 def latest(request):
-    """Dashboard polls this for the newest snapshot."""
-    return JsonResponse({"snapshot": _snapshot_dict(Snapshot.objects.first())})
+    """Dashboard polls this for the newest snapshot and recent commands."""
+    Command.expire_stale_claims()
+    return JsonResponse({
+        "snapshot": _snapshot_dict(Snapshot.objects.first()),
+        "commands": [c.as_dict() for c in Command.objects.all()[:20]],
+    })
+
+
+def _advertised(snapshot):
+    """The actions and accounts the bot said it supports in its last report."""
+    data = snapshot.data if snapshot else {}
+    actions = {a.get("id"): a for a in data.get("actions", []) if isinstance(a, dict)}
+    accounts = [a for a in data.get("accounts", []) if isinstance(a, str)]
+    return actions, accounts
+
+
+@login_required
+@require_POST
+def command_create(request):
+    """Queue a command. Only actions (and accounts) the bot has advertised are
+    accepted; the bot checks again against its own list before running."""
+    data, error = _json_body(request)
+    if error:
+        return error
+    actions, accounts = _advertised(Snapshot.objects.first())
+    action_id = data.get("action")
+    account = data.get("account") or ""
+    action = actions.get(action_id)
+    if action is None:
+        return JsonResponse({"error": f"unknown action {action_id!r}"}, status=400)
+    if action.get("per_account"):
+        if account not in accounts:
+            return JsonResponse({"error": f"unknown account {account!r}"}, status=400)
+    else:
+        account = ""
+    if Command.objects.filter(status=Command.PENDING).count() >= Command.MAX_PENDING:
+        return JsonResponse({"error": "too many commands already waiting"}, status=429)
+
+    label = action.get("label") or action_id
+    if account:
+        label = f"{label} ({account})"
+    command = Command.objects.create(action=action_id, account=account, label=label[:120])
+    return JsonResponse({"command": command.as_dict()}, status=201)
+
+
+@login_required
+@require_POST
+def command_cancel(request, command_id):
+    with transaction.atomic():
+        command = get_object_or_404(Command.objects.select_for_update(), id=command_id)
+        if command.status != Command.PENDING:
+            return JsonResponse({"error": f"command is already {command.status}"}, status=409)
+        command.status = Command.CANCELLED
+        command.finished_at = timezone.now()
+        command.save(update_fields=["status", "finished_at"])
+    return JsonResponse({"command": command.as_dict()})

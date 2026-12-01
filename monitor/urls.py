@@ -5,5 +5,10 @@ from . import views
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
     path("latest.json", views.latest, name="latest"),
+    path("commands/", views.command_create, name="command_create"),
+    path("commands/<int:command_id>/cancel/", views.command_cancel, name="command_cancel"),
+    # Bot API (token auth)
     path("api/status/", views.api_status, name="api_status"),
+    path("api/commands/claim/", views.api_claim, name="api_claim"),
+    path("api/commands/<int:command_id>/result/", views.api_result, name="api_result"),
 ]

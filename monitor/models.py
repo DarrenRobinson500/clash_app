@@ -1,4 +1,7 @@
+from datetime import timedelta
+
 from django.db import models
+from django.utils import timezone
 
 
 class Snapshot(models.Model):
@@ -24,3 +27,57 @@ class Snapshot(models.Model):
         cutoff = cls.objects.values_list("id", flat=True)[cls.KEEP:cls.KEEP + 1]
         if cutoff:
             cls.objects.filter(id__lte=cutoff[0]).delete()
+
+
+class Command(models.Model):
+    """An action queued from the dashboard for the bot to run.
+
+    Lifecycle: pending -> claimed (bot picked it up) -> done / failed.
+    A pending command can be cancelled. A claimed command that never reports
+    back (bot crashed or was stopped mid-action) is failed after CLAIM_TIMEOUT.
+    """
+    PENDING, CLAIMED, DONE, FAILED, CANCELLED = "pending", "claimed", "done", "failed", "cancelled"
+    STATUS_CHOICES = [(s, s) for s in (PENDING, CLAIMED, DONE, FAILED, CANCELLED)]
+    CLAIM_TIMEOUT = timedelta(hours=2)
+    KEEP = 200
+    MAX_PENDING = 10
+
+    action = models.CharField(max_length=50)
+    account = models.CharField(max_length=50, blank=True)
+    label = models.CharField(max_length=120, blank=True)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default=PENDING, db_index=True)
+    result = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    claimed_at = models.DateTimeField(null=True, blank=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created"]
+
+    def __str__(self):
+        return f"{self.label or self.action} [{self.status}]"
+
+    def as_dict(self):
+        return {
+            "id": self.id,
+            "action": self.action,
+            "account": self.account,
+            "label": self.label,
+            "status": self.status,
+            "result": self.result,
+            "created": self.created.isoformat(),
+            "claimed_at": self.claimed_at.isoformat() if self.claimed_at else None,
+            "finished_at": self.finished_at.isoformat() if self.finished_at else None,
+        }
+
+    @classmethod
+    def expire_stale_claims(cls):
+        cutoff = timezone.now() - cls.CLAIM_TIMEOUT
+        cls.objects.filter(status=cls.CLAIMED, claimed_at__lt=cutoff).update(
+            status=cls.FAILED, result="No result from the bot (timed out)", finished_at=timezone.now())
+
+    @classmethod
+    def prune(cls):
+        cutoff = cls.objects.values_list("id", flat=True)[cls.KEEP:cls.KEEP + 1]
+        if cutoff:
+            cls.objects.filter(id__lte=cutoff[0]).exclude(status__in=[cls.PENDING, cls.CLAIMED]).delete()

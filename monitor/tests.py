@@ -1,10 +1,12 @@
 import json
+from datetime import timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 
-from .models import Snapshot
+from .models import Command, Snapshot
 
 TOKEN = "test-token"
 
@@ -61,3 +63,105 @@ class DashboardTests(TestCase):
         Snapshot.objects.create(data={"account": "ragnar"})
         self.assertEqual(self.client.get(reverse("latest")).json()["snapshot"]["data"]["account"], "ragnar")
         self.assertEqual(self.client.get(reverse("dashboard")).status_code, 200)
+
+
+ADVERTISED = {
+    "accounts": ["ragnar", "sinner"],
+    "actions": [
+        {"id": "attack", "label": "Home attack", "short": "Home", "group": "Attack", "per_account": True},
+        {"id": "detect_location", "label": "Detect location", "per_account": False},
+    ],
+}
+
+
+@override_settings(BOT_TOKEN=TOKEN)
+class CommandTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("me", password="pw-for-tests-123")
+        self.client.force_login(self.user)
+        Snapshot.objects.create(data=ADVERTISED)
+
+    def create(self, action, account=""):
+        return self.client.post(reverse("command_create"), data=json.dumps({"action": action, "account": account}),
+                                content_type="application/json")
+
+    def bot(self, name, *args, body="{}", token=TOKEN):
+        return self.client.post(reverse(name, args=args), data=body, content_type="application/json",
+                                HTTP_AUTHORIZATION=f"Bearer {token}")
+
+    def test_full_lifecycle(self):
+        response = self.create("attack", "sinner")
+        self.assertEqual(response.status_code, 201)
+        self.assertEqual(response.json()["command"]["label"], "Home attack (sinner)")
+
+        claimed = self.bot("api_claim").json()["command"]
+        self.assertEqual((claimed["action"], claimed["account"], claimed["status"]), ("attack", "sinner", "claimed"))
+        self.assertIsNone(self.bot("api_claim").json()["command"])  # nothing else waiting
+
+        result = self.bot("api_result", claimed["id"], body=json.dumps({"ok": True, "message": "3 attacks"}))
+        self.assertEqual(result.status_code, 200)
+        command = Command.objects.get()
+        self.assertEqual((command.status, command.result), ("done", "3 attacks"))
+        # Can't report twice
+        self.assertEqual(self.bot("api_result", command.id, body='{"ok": false}').status_code, 409)
+
+    def test_failure_result(self):
+        self.create("detect_location")
+        claimed = self.bot("api_claim").json()["command"]
+        self.assertEqual(claimed["account"], "")
+        self.bot("api_result", claimed["id"], body=json.dumps({"ok": False, "message": "boom"}))
+        self.assertEqual(Command.objects.get().status, "failed")
+
+    def test_claims_oldest_first(self):
+        self.create("attack", "ragnar")
+        self.create("attack", "sinner")
+        self.assertEqual(self.bot("api_claim").json()["command"]["account"], "ragnar")
+
+    def test_only_advertised_actions_and_accounts(self):
+        self.assertEqual(self.create("rm_rf").status_code, 400)
+        self.assertEqual(self.create("attack", "nobody").status_code, 400)
+        self.assertEqual(self.create("attack", "").status_code, 400)
+        self.assertFalse(Command.objects.exists())
+
+    def test_global_action_ignores_account(self):
+        self.create("detect_location", "sinner")
+        self.assertEqual(Command.objects.get().account, "")
+
+    def test_pending_limit(self):
+        for _ in range(Command.MAX_PENDING):
+            self.assertEqual(self.create("attack", "ragnar").status_code, 201)
+        self.assertEqual(self.create("attack", "ragnar").status_code, 429)
+
+    def test_cancel(self):
+        command_id = self.create("attack", "ragnar").json()["command"]["id"]
+        self.assertEqual(self.client.post(reverse("command_cancel", args=[command_id])).status_code, 200)
+        self.assertIsNone(self.bot("api_claim").json()["command"])  # cancelled isn't claimed
+        self.assertEqual(self.client.post(reverse("command_cancel", args=[command_id])).status_code, 409)
+
+    def test_cannot_cancel_running(self):
+        command_id = self.create("attack", "ragnar").json()["command"]["id"]
+        self.bot("api_claim")
+        self.assertEqual(self.client.post(reverse("command_cancel", args=[command_id])).status_code, 409)
+
+    def test_stale_claim_expires(self):
+        command_id = self.create("attack", "ragnar").json()["command"]["id"]
+        self.bot("api_claim")
+        Command.objects.filter(id=command_id).update(claimed_at=timezone.now() - Command.CLAIM_TIMEOUT - timedelta(minutes=1))
+        self.client.get(reverse("latest"))
+        self.assertEqual(Command.objects.get().status, "failed")
+
+    def test_bot_endpoints_need_token(self):
+        command_id = self.create("attack", "ragnar").json()["command"]["id"]
+        self.assertEqual(self.bot("api_claim", token="nope").status_code, 401)
+        self.assertEqual(self.bot("api_result", command_id, token="nope").status_code, 401)
+        self.assertEqual(Command.objects.get().status, "pending")
+
+    def test_dashboard_endpoints_need_login(self):
+        self.client.logout()
+        self.assertEqual(self.create("attack", "ragnar").status_code, 302)
+        self.assertFalse(Command.objects.exists())
+
+    def test_latest_includes_commands(self):
+        self.create("attack", "ragnar")
+        commands = self.client.get(reverse("latest")).json()["commands"]
+        self.assertEqual([c["status"] for c in commands], ["pending"])

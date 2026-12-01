@@ -6,9 +6,28 @@
   .summary div span { display: block; font-size: 12px; color: var(--muted); }
   .summary div strong { font-size: 16px; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
-          border: 1px solid currentColor; }
+          border: 1px solid currentColor; white-space: nowrap; }
   .pill.ok { color: var(--ok); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); }
+  .pill.idle { color: var(--muted); }
   pre { margin: 0; overflow-x: auto; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+
+  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+  .group { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .group h3 { font-size: 13px; margin: 0 0 6px; }
+  .group table { border-collapse: collapse; width: 100%; }
+  .group td { padding: 3px 0; }
+  .group td:first-child { color: var(--muted); padding-right: 8px; white-space: nowrap; }
+  .group td button { margin: 0 4px 0 0; }
+  .global { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  #notice { min-height: 1.4em; margin: 8px 0 0; font-size: 13px; }
+  #notice.bad { color: var(--bad); }
+
+  .commands { width: 100%; border-collapse: collapse; font-size: 14px; }
+  .commands td { padding: 6px 8px 6px 0; border-top: 1px solid var(--border); vertical-align: top; }
+  .commands td.when { color: var(--muted); white-space: nowrap; font-size: 12px; }
+  .commands .result { color: var(--muted); font-size: 12px; }
 </style>
 {% endblock %}
 {% block content %}
@@ -23,6 +42,17 @@
 </div>
 
 <div class="card">
+  <h2>Actions</h2>
+  <div id="actions" class="muted">Waiting for the bot to report which actions it supports.</div>
+  <p id="notice" class="muted">Commands run the next time the bot is waiting.</p>
+</div>
+
+<div class="card">
+  <h2>Commands</h2>
+  <table class="commands"><tbody id="commands"><tr><td class="muted">None yet.</td></tr></tbody></table>
+</div>
+
+<div class="card">
   <h2>Status</h2>
   <pre id="status_lines" class="muted">No status received yet.</pre>
 </div>
@@ -30,17 +60,31 @@
 <p class="muted" id="updated"></p>
 
 <script>
-  // Polls the latest snapshot. Everything is written with textContent, so
-  // nothing the bot sends is ever interpreted as HTML.
+  // Everything from the bot or the server is written with textContent, so
+  // nothing is ever interpreted as HTML.
   const POLL_MS = 15000;
-  const STALE_S = 180;   // no report for 3 min -> warn
-  const DEAD_S = 900;    // 15 min -> offline
+  const FAST_POLL_MS = 4000;  // while a command is waiting/running
+  const STALE_S = 180;
+  const DEAD_S = 900;
+  const CSRF = "{{ csrf_token }}";
+  const URLS = {
+    latest: "{% url 'latest' %}",
+    create: "{% url 'command_create' %}",
+    cancel: id => `/commands/${id}/cancel/`,
+  };
 
   const el = id => document.getElementById(id);
+  const make = (tag, props = {}, children = []) => {
+    const node = Object.assign(document.createElement(tag), props);
+    for (const child of children) node.append(child);
+    return node;
+  };
   let lastReceived = null;
+  let actionsKey = null;
+  let pollTimer = null;
 
   function ago(seconds) {
-    if (seconds < 60) return `${Math.round(seconds)}s ago`;
+    if (seconds < 60) return `${Math.max(0, Math.round(seconds))}s ago`;
     if (seconds < 3600) return `${Math.round(seconds / 60)}m ago`;
     return `${(seconds / 3600).toFixed(1)}h ago`;
   }
@@ -53,14 +97,136 @@
     seen.className = "pill " + (age < STALE_S ? "ok" : age < DEAD_S ? "warn" : "bad");
   }
 
-  async function poll() {
+  function notice(text, bad = false) {
+    el("notice").textContent = text;
+    el("notice").className = bad ? "bad" : "muted";
+  }
+
+  async function send(url, body) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRFToken": CSRF },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
+    return data;
+  }
+
+  async function queue(action, account, button) {
+    button.disabled = true;
     try {
-      const response = await fetch("{% url 'latest' %}", { headers: { "Accept": "application/json" } });
+      const { command } = await send(URLS.create, { action, account });
+      notice(`Queued: ${command.label}`);
+      await poll();
+    } catch (e) {
+      notice(`Couldn't queue: ${e.message}`, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function cancel(id, button) {
+    button.disabled = true;
+    try {
+      await send(URLS.cancel(id));
+      await poll();
+    } catch (e) {
+      notice(`Couldn't cancel: ${e.message}`, true);
+      button.disabled = false;
+    }
+  }
+
+  // Actions come from the bot's report: [{id, label, short, group, per_account}]
+  function renderActions(actions, accounts) {
+    const key = JSON.stringify([actions, accounts]);
+    if (key === actionsKey) return;  // unchanged; don't rebuild under the user's finger
+    actionsKey = key;
+    const box = el("actions");
+    box.replaceChildren();
+    box.className = "";
+    if (!actions.length) {
+      box.className = "muted";
+      box.textContent = "The bot hasn't reported any actions yet.";
+      return;
+    }
+
+    const groups = new Map();
+    const globals = [];
+    for (const action of actions) {
+      if (!action.per_account) { globals.push(action); continue; }
+      const name = action.group || "Actions";
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(action);
+    }
+
+    const grid = make("div", { className: "groups" });
+    for (const [name, groupActions] of groups) {
+      const rows = accounts.map(account => {
+        const cells = groupActions.map(action => {
+          const button = make("button", { type: "button", textContent: action.short || action.label });
+          button.addEventListener("click", () => queue(action.id, account, button));
+          return button;
+        });
+        return make("tr", {}, [make("td", { textContent: `${account}:` }), make("td", {}, cells)]);
+      });
+      grid.append(make("div", { className: "group" }, [
+        make("h3", { textContent: name }),
+        make("table", {}, [make("tbody", {}, rows)]),
+      ]));
+    }
+    box.append(grid);
+
+    if (globals.length) {
+      const row = make("div", { className: "global" });
+      for (const action of globals) {
+        const button = make("button", { type: "button", textContent: action.label });
+        button.addEventListener("click", () => queue(action.id, "", button));
+        row.append(button);
+      }
+      box.append(row);
+    }
+  }
+
+  const STATUS_CLASS = { pending: "warn", claimed: "warn", done: "ok", failed: "bad", cancelled: "idle" };
+  const STATUS_TEXT = { pending: "waiting", claimed: "running" };
+
+  function renderCommands(commands) {
+    const body = el("commands");
+    body.replaceChildren();
+    if (!commands.length) {
+      body.append(make("tr", {}, [make("td", { className: "muted", textContent: "None yet." })]));
+      return;
+    }
+    for (const c of commands) {
+      const when = new Date(c.finished_at || c.claimed_at || c.created);
+      const details = [make("div", { textContent: c.label || c.action })];
+      if (c.result) details.push(make("div", { className: "result", textContent: c.result }));
+      const actionCell = make("td");
+      if (c.status === "pending") {
+        const button = make("button", { type: "button", textContent: "Cancel" });
+        button.addEventListener("click", () => cancel(c.id, button));
+        actionCell.append(button);
+      }
+      body.append(make("tr", {}, [
+        make("td", {}, [make("span", { className: `pill ${STATUS_CLASS[c.status] || "idle"}`,
+                                       textContent: STATUS_TEXT[c.status] || c.status })]),
+        make("td", {}, details),
+        make("td", { className: "when", textContent: when.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) }),
+        actionCell,
+      ]));
+    }
+  }
+
+  async function poll() {
+    let busy = false;
+    try {
+      const response = await fetch(URLS.latest, { headers: { "Accept": "application/json" } });
       if (response.redirected || response.status === 401 || response.status === 403) {
         location.reload();  // session expired -> login page
         return;
       }
-      const { snapshot } = await response.json();
+      const { snapshot, commands } = await response.json();
       if (snapshot) {
         const d = snapshot.data || {};
         lastReceived = new Date(snapshot.received);
@@ -70,16 +236,20 @@
         const lines = Array.isArray(d.status_lines) ? d.status_lines : [];
         el("status_lines").textContent = lines.length ? lines.join("\n") : "No status lines.";
         el("status_lines").className = lines.length ? "" : "muted";
+        renderActions(Array.isArray(d.actions) ? d.actions : [], Array.isArray(d.accounts) ? d.accounts : []);
       }
+      renderCommands(commands || []);
+      busy = (commands || []).some(c => c.status === "pending" || c.status === "claimed");
       el("updated").textContent = "Checked " + new Date().toLocaleTimeString();
     } catch (e) {
       el("updated").textContent = "Couldn't reach the server — retrying.";
     }
     renderSeen();
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(poll, busy ? FAST_POLL_MS : POLL_MS);
   }
 
   poll();
-  setInterval(poll, POLL_MS);
   setInterval(renderSeen, 5000);
 </script>
 {% endblock %}

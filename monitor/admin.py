@@ -1,9 +1,15 @@
 from django.contrib import admin
 
-from .models import Snapshot
+from .models import Command, Snapshot
 
 
 @admin.register(Snapshot)
 class SnapshotAdmin(admin.ModelAdmin):
     list_display = ("received",)
     readonly_fields = ("received", "data")
+
+
+@admin.register(Command)
+class CommandAdmin(admin.ModelAdmin):
+    list_display = ("created", "label", "status", "finished_at")
+    list_filter = ("status",)
