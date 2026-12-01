@@ -11,14 +11,16 @@
   .pill.idle { color: var(--muted); }
   pre { margin: 0; overflow-x: auto; font: 13px/1.5 ui-monospace, Consolas, monospace; }
 
-  .action-grid { overflow-x: auto; }
-  .action-grid table { border-collapse: collapse; }
-  .action-grid th { font-size: 12px; font-weight: 600; color: var(--muted); text-align: left;
-                    padding: 0 14px 6px 0; }
-  .action-grid td { padding: 4px 14px 4px 0; white-space: nowrap;
-                    border-top: 1px solid var(--border); }
-  .action-grid td:first-child { color: var(--muted); }
-  .action-grid td button { margin: 0 4px 0 0; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--border);
+          margin-bottom: 10px; }
+  .tabs button { border: none; border-bottom: 2px solid transparent; border-radius: 0;
+                 padding: 6px 12px; color: var(--muted); }
+  .tabs button.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  .tabs button .here { font-size: 11px; color: var(--ok); margin-left: 4px; }
+  .action-rows { border-collapse: collapse; }
+  .action-rows td { padding: 4px 14px 4px 0; }
+  .action-rows td:first-child { color: var(--muted); font-size: 13px; white-space: nowrap; }
+  .action-rows td button { margin: 0 4px 4px 0; }
   .global { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
@@ -32,6 +34,11 @@
 </style>
 {% endblock %}
 {% block content %}
+<div class="card">
+  <h2>Status</h2>
+  <pre id="status_lines" class="muted">No status received yet.</pre>
+</div>
+
 <div class="card">
   <h2>Bot</h2>
   <div class="summary">
@@ -51,11 +58,6 @@
 <div class="card">
   <h2>Commands</h2>
   <table class="commands"><tbody id="commands"><tr><td class="muted">None yet.</td></tr></tbody></table>
-</div>
-
-<div class="card">
-  <h2>Status</h2>
-  <pre id="status_lines" class="muted">No status received yet.</pre>
 </div>
 
 <p class="muted" id="updated"></p>
@@ -139,8 +141,11 @@
   }
 
   // Actions come from the bot's report: [{id, label, short, group, per_account}]
-  function renderActions(actions, accounts) {
-    const key = JSON.stringify([actions, accounts]);
+  // The chosen account tab survives reloads; defaults to the bot's current account.
+  let selectedAccount = localStorage.getItem("clash.tab");
+
+  function renderActions(actions, accounts, current) {
+    const key = JSON.stringify([actions, accounts, current]);
     if (key === actionsKey) return;  // unchanged; don't rebuild under the user's finger
     actionsKey = key;
     const box = el("actions");
@@ -161,22 +166,47 @@
       groups.get(name).push(action);
     }
 
-    // One table: a row per account, a column per group (Switch, Status, ...).
-    if (groups.size) {
-      const header = make("tr", {}, [make("th"),
-        ...[...groups.keys()].map(name => make("th", { textContent: name }))]);
-      const rows = accounts.map(account => make("tr", {}, [
-        make("td", { textContent: account }),
-        ...[...groups.values()].map(groupActions => make("td", {}, groupActions.map(action => {
-          const button = make("button", { type: "button", textContent: action.short || action.label,
-                                          title: action.label || "" });
-          button.addEventListener("click", () => queue(action.id, account, button));
-          return button;
-        }))),
-      ]));
-      box.append(make("div", { className: "action-grid" }, [
-        make("table", {}, [make("thead", {}, [header]), make("tbody", {}, rows)]),
-      ]));
+    // A tab per account; the panel lists that account's actions, a row per group.
+    if (groups.size && accounts.length) {
+      if (!accounts.includes(selectedAccount)) {
+        selectedAccount = accounts.includes(current) ? current : accounts[0];
+      }
+      const tabs = make("div", { className: "tabs", role: "tablist" });
+      const panel = make("div", { role: "tabpanel" });
+
+      const showPanel = () => {
+        const rows = [...groups].map(([name, groupActions]) => make("tr", {}, [
+          make("td", { textContent: name }),
+          make("td", {}, groupActions.map(action => {
+            const button = make("button", { type: "button", textContent: action.short || action.label,
+                                            title: action.label || "" });
+            button.addEventListener("click", () => queue(action.id, selectedAccount, button));
+            return button;
+          })),
+        ]));
+        panel.replaceChildren(make("table", { className: "action-rows" }, [make("tbody", {}, rows)]));
+        for (const tab of tabs.children) {
+          const active = tab.dataset.account === selectedAccount;
+          tab.classList.toggle("active", active);
+          tab.setAttribute("aria-selected", active);
+        }
+      };
+
+      for (const account of accounts) {
+        const tab = make("button", { type: "button", role: "tab", textContent: account });
+        tab.dataset.account = account;
+        if (account === current) {
+          tab.append(make("span", { className: "here", textContent: "● now", title: "The bot is on this account" }));
+        }
+        tab.addEventListener("click", () => {
+          selectedAccount = account;
+          localStorage.setItem("clash.tab", account);
+          showPanel();
+        });
+        tabs.append(tab);
+      }
+      box.append(tabs, panel);
+      showPanel();
     }
 
     if (globals.length) {
@@ -238,7 +268,8 @@
         const lines = Array.isArray(d.status_lines) ? d.status_lines : [];
         el("status_lines").textContent = lines.length ? lines.join("\n") : "No status lines.";
         el("status_lines").className = lines.length ? "" : "muted";
-        renderActions(Array.isArray(d.actions) ? d.actions : [], Array.isArray(d.accounts) ? d.accounts : []);
+        renderActions(Array.isArray(d.actions) ? d.actions : [], Array.isArray(d.accounts) ? d.accounts : [],
+                      d.account || null);
       }
       renderCommands(commands || []);
       busy = (commands || []).some(c => c.status === "pending" || c.status === "claimed");
