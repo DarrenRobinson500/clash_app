@@ -475,13 +475,14 @@
     ]);
   }
 
-  // Red: war attack needed. Amber: resources over 80% (overall). Green: otherwise.
+  // Red: war attack needed (home only). Amber: resources below 80% overall,
+  // the level the bot attacks to top up (same as the Overall bar). Green: otherwise.
   function statusDot(r) {
     let cls = "ok", title = "OK";
     // War only concerns the home village, so builder-base rows are never red
     if (r.war_attack_needed && r.base !== 2) { cls = "bad"; title = "War attack needed"; }
-    else if (r.overall !== null && r.overall !== undefined && r.overall > 0.8) {
-      cls = "warn"; title = `Resources ${Math.round(r.overall * 100)}%`;
+    else if (r.overall !== null && r.overall !== undefined && r.overall < LOW) {
+      cls = "warn"; title = `Resources low (${Math.round(r.overall * 100)}%)`;
     }
     return make("i", { className: `dot ${cls}`, title, role: "img", ariaLabel: title });
   }
