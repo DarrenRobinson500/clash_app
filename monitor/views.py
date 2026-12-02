@@ -69,10 +69,20 @@ def api_claim(request):
     """
     if not _bot_authorised(request):
         return _unauthorised()
+    # Optional {"only": ["wait", ...]}: claim only those actions. The bot uses
+    # this between jobs, where it acts on a Wait but doesn't start anything else.
+    data, error = _json_body(request)
+    if error:
+        return error
+    only = data.get("only")
+    if only is not None and not (isinstance(only, list) and all(isinstance(a, str) for a in only)):
+        return JsonResponse({"error": "'only' must be a list of action ids"}, status=400)
     Command.expire_stale_claims()
     with transaction.atomic():
-        command = (Command.objects.select_for_update()
-                   .filter(status=Command.PENDING).order_by("created").first())
+        pending = Command.objects.select_for_update().filter(status=Command.PENDING)
+        if only is not None:
+            pending = pending.filter(action__in=only)
+        command = pending.order_by("created").first()
         if command is None:
             return JsonResponse({"command": None})
         command.status = Command.CLAIMED

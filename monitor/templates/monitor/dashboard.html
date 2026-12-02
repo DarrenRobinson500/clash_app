@@ -5,6 +5,8 @@
   .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
   .summary div span { display: block; font-size: 12px; color: var(--muted); }
   .summary div strong { font-size: 16px; }
+  .activity-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+  #wait-button { font-size: 13px; padding: 3px 10px; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
           border: 1px solid currentColor; white-space: nowrap; }
   .pill.ok { color: var(--ok); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); }
@@ -19,6 +21,9 @@
   .status td { padding: 6px 12px 6px 0; border-top: 1px solid var(--border); white-space: nowrap; }
   .status td.base strong { font-weight: 600; }
   .status td.base span { color: var(--muted); font-size: 12px; margin-left: 4px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px;
+         vertical-align: 1px; background: var(--ok); }
+  .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
   .meter { display: inline-flex; align-items: center; gap: 6px; }
   .meter i { display: block; width: 44px; height: 5px; border-radius: 3px; background: var(--border);
              overflow: hidden; }
@@ -79,7 +84,12 @@
     <div><span>Connection</span><strong id="seen" class="pill">waiting…</strong></div>
     <div><span>Account</span><strong id="account">—</strong></div>
     <div><span>Location</span><strong id="location">—</strong></div>
-    <div><span>Activity</span><strong id="activity">—</strong></div>
+    <div><span>Activity</span>
+      <div class="activity-row"><strong id="activity">—</strong>
+        <button type="button" id="wait-button" hidden
+                title="Pause after the current activity; if the bot is already waiting, wait 10 minutes longer">Wait 10 min</button>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -190,7 +200,15 @@
   // The chosen account tab survives reloads; defaults to the bot's current account.
   let selectedAccount = localStorage.getItem("clash.tab");
 
+  // Wait button (Bot box): only shown once the bot says it supports "wait"
+  const waitButton = el("wait-button");
+  waitButton.addEventListener("click", () => queue("wait", "", waitButton));
+  function renderWaitButton(actions) {
+    waitButton.hidden = !actions.some(a => a.id === "wait");
+  }
+
   function renderActions(actions, accounts, current) {
+    renderWaitButton(actions);
     const key = JSON.stringify([actions, accounts, current]);
     if (key === actionsKey) return;  // unchanged; don't rebuild under the user's finger
     actionsKey = key;
@@ -206,6 +224,7 @@
     const groups = new Map();
     const globals = [];
     for (const action of actions) {
+      if (action.id === "wait") continue;  // has its own button in the Bot box
       if (!action.per_account) { globals.push(action); continue; }
       const name = action.group || "Actions";
       if (!groups.has(name)) groups.set(name, []);
@@ -456,6 +475,16 @@
     ]);
   }
 
+  // Red: war attack needed. Amber: resources over 80% (overall). Green: otherwise.
+  function statusDot(r) {
+    let cls = "ok", title = "OK";
+    if (r.war_attack_needed) { cls = "bad"; title = "War attack needed"; }
+    else if (r.overall !== null && r.overall !== undefined && r.overall > 0.8) {
+      cls = "warn"; title = `Resources ${Math.round(r.overall * 100)}%`;
+    }
+    return make("i", { className: `dot ${cls}`, title, role: "img", ariaLabel: title });
+  }
+
   function renderStatus() {
     const box = el("status");
     if (!Array.isArray(statusRows)) {
@@ -467,10 +496,10 @@
     }
     if (!statusRows.length) { box.className = "muted"; box.textContent = "No bases reported."; return; }
     box.className = "table-wrap";
-    const head = ["Base", "Builder", "Lab", "Gold", "Elixir", "Dark", "Overall", "Next build"];
+    const head = ["Base", "Build", "Lab", "Gold", "Elixir", "Dark", "Overall", "Next build"];
     const numeric = new Set(["Gold", "Elixir", "Dark", "Overall"]);
     const rows = statusRows.map(r => make("tr", {}, [
-      make("td", { className: "base" }, [make("strong", { textContent: r.account }),
+      make("td", { className: "base" }, [statusDot(r), make("strong", { textContent: r.account }),
                                          make("span", { textContent: r.base === 2 ? "builder" : "home" })]),
       timeCell(r.build),
       timeCell(r.research),

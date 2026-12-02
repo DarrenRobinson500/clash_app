@@ -117,6 +117,16 @@ class CommandTests(TestCase):
         self.create("attack", "sinner")
         self.assertEqual(self.bot("api_claim").json()["command"]["account"], "ragnar")
 
+    def test_claim_only_some_actions(self):
+        self.create("attack", "ragnar")
+        self.create("detect_location")
+        only = json.dumps({"only": ["detect_location"]})
+        claimed = self.bot("api_claim", body=only).json()["command"]
+        self.assertEqual(claimed["action"], "detect_location")  # skips the older attack
+        self.assertIsNone(self.bot("api_claim", body=only).json()["command"])
+        self.assertEqual(Command.objects.get(action="attack").status, "pending")
+        self.assertEqual(self.bot("api_claim", body='{"only": "wait"}').status_code, 400)
+
     def test_only_advertised_actions_and_accounts(self):
         self.assertEqual(self.create("rm_rf").status_code, 400)
         self.assertEqual(self.create("attack", "nobody").status_code, 400)
