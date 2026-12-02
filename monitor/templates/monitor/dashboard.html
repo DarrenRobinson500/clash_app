@@ -40,8 +40,26 @@
   .global { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
   button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
-  #notice { min-height: 1.4em; margin: 8px 0 0; font-size: 13px; }
-  #notice.bad { color: var(--bad); }
+  #notice, #hero-notice { min-height: 1.4em; margin: 8px 0 0; font-size: 13px; }
+  #notice.bad, #hero-notice.bad { color: var(--bad); }
+
+  /* Actions and Heroes side by side; stacked on narrow screens */
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 14px; }
+  .pair > .card { margin-bottom: 0; min-width: 0; }
+  @media (max-width: 760px) { .pair { grid-template-columns: 1fr; } }
+
+  .hero-table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  .hero-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted);
+                   padding: 0 10px 6px 0; }
+  .hero-table td { padding: 4px 10px 4px 0; border-top: 1px solid var(--border); white-space: nowrap; }
+  .hero-table input { width: 4.5em; padding: 3px 6px; text-align: right; color: var(--text);
+                      background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+                      transition: border-color .3s; }
+  .hero-table input:focus { outline: none; border-color: var(--accent); }
+  .hero-table input.saved { border-color: var(--ok); }
+  .hero-table input.bad { border-color: var(--bad); }
+  .hero-table td button { margin-left: 4px; padding: 2px 7px; }
+  .hero-table .done { color: var(--ok); font-size: 12px; }
 
   .commands { width: 100%; border-collapse: collapse; font-size: 14px; }
   .commands td { padding: 6px 8px 6px 0; border-top: 1px solid var(--border); vertical-align: top; }
@@ -65,11 +83,21 @@
   </div>
 </div>
 
-<div class="card">
-  <h2>Actions</h2>
-  <div id="actions" class="muted">Waiting for the bot to report which actions it supports.</div>
-  <p id="notice" class="muted">Commands run the next time the bot is waiting.</p>
+<div class="pair">
+  <div class="card">
+    <h2>Actions</h2>
+    <div id="actions" class="muted">Waiting for the bot to report which actions it supports.</div>
+    <p id="notice" class="muted">Commands run the next time the bot is waiting.</p>
+  </div>
+
+  <div class="card">
+    <h2>Heroes</h2>
+    <div id="hero-tabs"></div>
+    <div id="hero-panel" class="muted">Waiting for the bot to report its accounts.</div>
+    <p id="hero-notice" class="muted"></p>
+  </div>
 </div>
+{{ heroes|json_script:"hero-list" }}
 
 <div class="card">
   <h2>Commands</h2>
@@ -90,6 +118,8 @@
     latest: "{% url 'latest' %}",
     create: "{% url 'command_create' %}",
     cancel: id => `/commands/${id}/cancel/`,
+    heroes: "{% url 'heroes' %}",
+    heroSave: "{% url 'hero_save' %}",
   };
 
   const el = id => document.getElementById(id);
@@ -236,6 +266,159 @@
     }
   }
 
+  // ---- Heroes ----
+  // Current/target levels typed in per account and saved on the server.
+  // Loaded once; after that the page's copy is the truth and each change is
+  // saved as it's made, so polling never overwrites what's being typed.
+  const HEROES = JSON.parse(el("hero-list").textContent);  // [{id, label}]
+  const MAX_LEVEL = 999;
+  let heroLevels = null;   // {account: {hero: {current, target}}}; null until loaded
+  let heroTabsKey = null;
+  let heroAccount = localStorage.getItem("clash.heroTab");
+
+  function heroNotice(text, bad = false) {
+    el("hero-notice").textContent = text;
+    el("hero-notice").className = bad ? "bad" : "muted";
+  }
+
+  async function loadHeroes() {
+    try {
+      const response = await fetch(URLS.heroes, { headers: { "Accept": "application/json" } });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      heroLevels = (await response.json()).heroes || {};
+    } catch (e) {
+      heroNotice(`Couldn't load hero levels: ${e.message}. Reload the page to try again.`, true);
+      return;
+    }
+    renderHeroPanel();
+  }
+
+  // "" -> null (cleared); a whole number in range -> that number; otherwise undefined (invalid)
+  function parseLevel(text) {
+    text = text.trim();
+    if (text === "") return null;
+    const n = Number(text);
+    return Number.isInteger(n) && n >= 0 && n <= MAX_LEVEL ? n : undefined;
+  }
+
+  async function saveLevel(account, hero, field, value, input) {
+    input.classList.remove("saved", "bad");
+    try {
+      const row = await send(URLS.heroSave, { account, hero: hero.id, field, value });
+      heroLevels[account] = heroLevels[account] || {};
+      heroLevels[account][hero.id] = { current: row.current, target: row.target };
+      input.classList.add("saved");
+      setTimeout(() => input.classList.remove("saved"), 1200);
+      heroNotice("");
+      return true;
+    } catch (e) {
+      input.classList.add("bad");
+      heroNotice(`Couldn't save ${hero.label}: ${e.message}`, true);
+      return false;
+    }
+  }
+
+  function renderHeroTabs(accounts, current) {
+    const key = JSON.stringify([accounts, current]);
+    if (key === heroTabsKey) return;
+    heroTabsKey = key;
+    const tabs = el("hero-tabs");
+    tabs.replaceChildren();
+    if (!accounts.length) { tabs.className = ""; return; }
+    tabs.className = "tabs";
+    tabs.setAttribute("role", "tablist");
+
+    const previous = heroAccount;
+    if (!accounts.includes(heroAccount)) heroAccount = accounts.includes(current) ? current : accounts[0];
+    for (const account of accounts) {
+      const tab = make("button", { type: "button", role: "tab", textContent: account });
+      tab.dataset.account = account;
+      if (account === current) {
+        tab.append(make("span", { className: "here", textContent: "● now", title: "The bot is on this account" }));
+      }
+      tab.addEventListener("click", () => {
+        heroAccount = account;
+        localStorage.setItem("clash.heroTab", account);
+        renderHeroPanel();
+      });
+      tabs.append(tab);
+    }
+    markHeroTab();
+    // Only rebuild the table when the account shown changes, so a bot report
+    // arriving mid-typing doesn't wipe the box being typed in.
+    if (heroAccount !== previous || !el("hero-panel").querySelector("table")) renderHeroPanel();
+  }
+
+  function markHeroTab() {
+    for (const tab of el("hero-tabs").children) {
+      const active = tab.dataset.account === heroAccount;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-selected", active);
+    }
+  }
+
+  function renderHeroPanel() {
+    const panel = el("hero-panel");
+    markHeroTab();
+    if (!heroAccount || !el("hero-tabs").children.length) return;  // no account list from the bot yet
+    if (heroLevels === null) { panel.className = "muted"; panel.textContent = "Loading…"; return; }
+    panel.className = "";
+    const account = heroAccount;
+    const levels = heroLevels[account] || {};
+
+    const rows = HEROES.map(hero => {
+      const saved = levels[hero.id] || {};
+      const doneCell = make("td", { className: "done" });
+      const showDone = () => {
+        const now = (heroLevels[account] || {})[hero.id] || {};
+        const done = now.current != null && now.target != null && now.current >= now.target;
+        doneCell.textContent = done ? "✓" : "";
+        doneCell.title = done ? "At or above target" : "";
+      };
+
+      const box = field => {
+        const input = make("input", { type: "number", min: 0, max: MAX_LEVEL, step: 1, inputMode: "numeric",
+                                      value: saved[field] ?? "" });
+        input.setAttribute("aria-label", `${hero.label} ${field} level`);
+        input.addEventListener("keydown", e => { if (e.key === "Enter") input.blur(); });
+        input.addEventListener("change", async () => {
+          const value = parseLevel(input.value);
+          if (value === undefined) {
+            input.classList.add("bad");
+            heroNotice(`${hero.label}: enter a whole number from 0 to ${MAX_LEVEL}.`, true);
+            return;
+          }
+          if (await saveLevel(account, hero, field, value, input)) showDone();
+        });
+        return input;
+      };
+
+      const current = box("current");
+      const target = box("target");
+      const plus = make("button", { type: "button", textContent: "+1", title: `Add 1 to ${hero.label}'s current level` });
+      plus.addEventListener("click", async () => {
+        const value = (parseLevel(current.value) ?? 0) + 1;
+        if (value > MAX_LEVEL) return;
+        plus.disabled = true;
+        current.value = value;
+        if (await saveLevel(account, hero, "current", value, current)) showDone();
+        plus.disabled = false;
+      });
+      showDone();
+      return make("tr", {}, [
+        make("td", { textContent: hero.label }),
+        make("td", {}, [current, plus]),
+        make("td", {}, [target]),
+        doneCell,
+      ]);
+    });
+
+    panel.replaceChildren(make("table", { className: "hero-table" }, [
+      make("thead", {}, [make("tr", {}, ["", "Current", "Target", ""].map(h => make("th", { textContent: h })))]),
+      make("tbody", {}, rows),
+    ]));
+  }
+
   // ---- Status table ----
   // Rows: {account, base, build, research, gold, elixir, dark, overall, next}.
   // Times are ISO strings (null = unknown), counted down here so they stay
@@ -348,8 +531,9 @@
         statusLines = Array.isArray(d.status_lines) ? d.status_lines : [];
         statusRows = Array.isArray(d.status) ? d.status : null;
         renderStatus();
-        renderActions(Array.isArray(d.actions) ? d.actions : [], Array.isArray(d.accounts) ? d.accounts : [],
-                      d.account || null);
+        const accounts = Array.isArray(d.accounts) ? d.accounts : [];
+        renderActions(Array.isArray(d.actions) ? d.actions : [], accounts, d.account || null);
+        renderHeroTabs(accounts, d.account || null);
       }
       renderCommands(commands || []);
       busy = (commands || []).some(c => c.status === "pending" || c.status === "claimed");
@@ -363,6 +547,7 @@
   }
 
   poll();
+  loadHeroes();
   setInterval(renderSeen, 5000);
   setInterval(renderStatus, 30000);  // keep the countdowns current between polls
 </script>

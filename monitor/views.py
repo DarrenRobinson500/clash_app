@@ -10,7 +10,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Command, Snapshot
+from .models import Command, HeroLevel, Snapshot
 
 MAX_PAYLOAD_BYTES = 64 * 1024
 MAX_RESULT_CHARS = 2000
@@ -111,7 +111,9 @@ def _snapshot_dict(snapshot):
 
 @login_required
 def dashboard(request):
-    return render(request, "monitor/dashboard.html")
+    return render(request, "monitor/dashboard.html", {
+        "heroes": [{"id": key, "label": label} for key, label in HeroLevel.HEROES],
+    })
 
 
 @login_required
@@ -121,7 +123,7 @@ def latest(request):
     Command.expire_stale_claims()
     return JsonResponse({
         "snapshot": _snapshot_dict(Snapshot.objects.first()),
-        "commands": [c.as_dict() for c in Command.objects.all()[:20]],
+        "commands": [c.as_dict() for c in Command.objects.all()[:5]],
     })
 
 
@@ -173,3 +175,50 @@ def command_cancel(request, command_id):
         command.finished_at = timezone.now()
         command.save(update_fields=["status", "finished_at"])
     return JsonResponse({"command": command.as_dict()})
+
+
+# ---- Hero levels (entered on the dashboard) ----
+
+def _hero_dict(level):
+    return {"current": level.current, "target": level.target}
+
+
+@login_required
+@require_GET
+def heroes(request):
+    """All saved hero levels: {account: {hero: {current, target}}}."""
+    result = {}
+    for level in HeroLevel.objects.all():
+        result.setdefault(level.account, {})[level.hero] = _hero_dict(level)
+    return JsonResponse({"heroes": result})
+
+
+@login_required
+@require_POST
+def hero_save(request):
+    """Save one value: {account, hero, field: "current"|"target", value: int|null}."""
+    data, error = _json_body(request)
+    if error:
+        return error
+    account = data.get("account")
+    hero = data.get("hero")
+    field = data.get("field")
+    value = data.get("value")
+
+    _, accounts = _advertised(Snapshot.objects.first())
+    if account not in accounts:
+        return JsonResponse({"error": f"unknown account {account!r}"}, status=400)
+    if hero not in dict(HeroLevel.HEROES):
+        return JsonResponse({"error": f"unknown hero {hero!r}"}, status=400)
+    if field not in ("current", "target"):
+        return JsonResponse({"error": f"unknown field {field!r}"}, status=400)
+    # bool is a subclass of int in Python, so rule it out explicitly
+    if value is not None and (isinstance(value, bool) or not isinstance(value, int)
+                              or not 0 <= value <= HeroLevel.MAX_LEVEL):
+        return JsonResponse({"error": f"level must be a whole number from 0 to {HeroLevel.MAX_LEVEL}"},
+                            status=400)
+
+    level, _ = HeroLevel.objects.get_or_create(account=account, hero=hero)
+    setattr(level, field, value)
+    level.save(update_fields=[field, "updated"])
+    return JsonResponse({"account": account, "hero": hero, **_hero_dict(level)})

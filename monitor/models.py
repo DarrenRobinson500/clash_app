@@ -81,3 +81,29 @@ class Command(models.Model):
         cutoff = cls.objects.values_list("id", flat=True)[cls.KEEP:cls.KEEP + 1]
         if cutoff:
             cls.objects.filter(id__lte=cutoff[0]).exclude(status__in=[cls.PENDING, cls.CLAIMED]).delete()
+
+
+class HeroLevel(models.Model):
+    """A hero's current and target level for one account, entered on the dashboard."""
+    HEROES = [
+        ("king", "King"),
+        ("queen", "Queen"),
+        ("minion", "Minion"),
+        ("warden", "Warden"),
+        ("champion", "Champ"),
+        ("duke", "Duke"),
+    ]
+    MAX_LEVEL = 999
+
+    account = models.CharField(max_length=50)
+    hero = models.CharField(max_length=10, choices=HEROES)
+    current = models.PositiveSmallIntegerField(null=True, blank=True)
+    target = models.PositiveSmallIntegerField(null=True, blank=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["account", "hero"]
+        constraints = [models.UniqueConstraint(fields=["account", "hero"], name="unique_hero_per_account")]
+
+    def __str__(self):
+        return f"{self.account} {self.get_hero_display()}: {self.current} -> {self.target}"

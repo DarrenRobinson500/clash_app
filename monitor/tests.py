@@ -6,7 +6,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Command, Snapshot
+from .models import Command, HeroLevel, Snapshot
 
 TOKEN = "test-token"
 
@@ -165,3 +165,44 @@ class CommandTests(TestCase):
         self.create("attack", "ragnar")
         commands = self.client.get(reverse("latest")).json()["commands"]
         self.assertEqual([c["status"] for c in commands], ["pending"])
+
+
+class HeroLevelTests(TestCase):
+    def setUp(self):
+        user = get_user_model().objects.create_user("me", password="pw-for-tests-123")
+        self.client.force_login(user)
+        Snapshot.objects.create(data=ADVERTISED)
+
+    def save(self, **body):
+        body = {"account": "sinner", "hero": "king", "field": "current", "value": 5, **body}
+        return self.client.post(reverse("hero_save"), data=json.dumps(body), content_type="application/json")
+
+    def test_save_and_load(self):
+        self.assertEqual(self.save().status_code, 200)
+        response = self.save(field="target", value=90)
+        self.assertEqual(response.json(), {"account": "sinner", "hero": "king", "current": 5, "target": 90})
+        self.save(value=6)  # e.g. the +1 button
+        heroes = self.client.get(reverse("heroes")).json()["heroes"]
+        self.assertEqual(heroes, {"sinner": {"king": {"current": 6, "target": 90}}})
+        self.assertEqual(HeroLevel.objects.count(), 1)
+
+    def test_clearing_a_value(self):
+        self.save()
+        self.assertIsNone(self.save(value=None).json()["current"])
+
+    def test_rejects_bad_input(self):
+        for body in ({"account": "nobody"}, {"hero": "goblin"}, {"field": "id"},
+                     {"value": -1}, {"value": 1000}, {"value": 2.5}, {"value": "7"}, {"value": True}):
+            with self.subTest(body=body):
+                self.assertEqual(self.save(**body).status_code, 400)
+        self.assertFalse(HeroLevel.objects.exists())
+
+    def test_login_required(self):
+        self.client.logout()
+        self.assertEqual(self.save().status_code, 302)
+        self.assertEqual(self.client.get(reverse("heroes")).status_code, 302)
+
+    def test_dashboard_lists_heroes(self):
+        page = self.client.get(reverse("dashboard")).content.decode()
+        self.assertIn('id="hero-list"', page)
+        self.assertIn('"Champ"', page)
