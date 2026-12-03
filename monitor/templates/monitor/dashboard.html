@@ -7,6 +7,20 @@
   .summary div strong { font-size: 16px; }
   .activity-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
   #wait-button { font-size: 13px; padding: 3px 10px; }
+  .settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 18px; margin-top: 14px;
+              padding-top: 12px; border-top: 1px solid var(--border); font-size: 14px; }
+  #settings-notice { font-size: 13px; }
+  #settings-notice.bad { color: var(--bad); }
+  .toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+  .toggle input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  .toggle .track { position: relative; width: 34px; height: 20px; border-radius: 999px;
+                   background: var(--border); transition: background .15s; flex: none; }
+  .toggle .track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px;
+                          border-radius: 50%; background: var(--card); transition: transform .15s; }
+  .toggle input:checked + .track { background: var(--ok); }
+  .toggle input:checked + .track::after { transform: translateX(14px); }
+  .toggle input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .toggle input:disabled + .track { opacity: .5; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px;
           border: 1px solid currentColor; white-space: nowrap; }
   .pill.ok { color: var(--ok); } .pill.warn { color: var(--warn); } .pill.bad { color: var(--bad); }
@@ -91,6 +105,13 @@
       </div>
     </div>
   </div>
+  <div class="settings">
+    <label class="toggle" title="Instead of an idle wait, sinner watches clan chat and donates for that long">
+      <input type="checkbox" id="setting-donate_watch" data-setting="donate_watch" disabled>
+      <span class="track" aria-hidden="true"></span> Donate watch
+    </label>
+    <span id="settings-notice" class="muted"></span>
+  </div>
 </div>
 
 <div class="pair">
@@ -130,6 +151,7 @@
     cancel: id => `/commands/${id}/cancel/`,
     heroes: "{% url 'heroes' %}",
     heroSave: "{% url 'hero_save' %}",
+    settingSave: "{% url 'setting_save' %}",
   };
 
   const el = id => document.getElementById(id);
@@ -517,6 +539,43 @@
   const STATUS_CLASS = { pending: "warn", claimed: "warn", done: "ok", failed: "bad", cancelled: "idle" };
   const STATUS_TEXT = { pending: "waiting", claimed: "running" };
 
+  // ---- Settings (toggles in the Bot box) ----
+  // Each checkbox with data-setting="<key>" mirrors that server setting. A
+  // toggle being saved isn't overwritten by a poll that started before it.
+  const settingInputs = [...document.querySelectorAll("input[data-setting]")];
+  let settingsSaving = 0;
+
+  function renderSettings(settings) {
+    if (!settings || settingsSaving) return;
+    for (const input of settingInputs) {
+      if (input.dataset.setting in settings) {
+        input.checked = !!settings[input.dataset.setting];
+        input.disabled = false;
+      }
+    }
+  }
+
+  for (const input of settingInputs) {
+    input.addEventListener("change", async () => {
+      const notice = el("settings-notice");
+      settingsSaving++;
+      input.disabled = true;
+      try {
+        const { settings } = await send(URLS.settingSave, { key: input.dataset.setting, value: input.checked });
+        notice.className = "muted";
+        notice.textContent = "Saved — the bot picks this up at its next wait.";
+        settingsSaving--;
+        renderSettings(settings);
+      } catch (e) {
+        settingsSaving--;
+        input.checked = !input.checked;  // put it back
+        input.disabled = false;
+        notice.className = "bad";
+        notice.textContent = `Couldn't save: ${e.message}`;
+      }
+    });
+  }
+
   function renderCommands(commands) {
     const body = el("commands");
     body.replaceChildren();
@@ -552,7 +611,8 @@
         location.reload();  // session expired -> login page
         return;
       }
-      const { snapshot, commands } = await response.json();
+      const { snapshot, commands, settings } = await response.json();
+      renderSettings(settings);
       if (snapshot) {
         const d = snapshot.data || {};
         lastReceived = new Date(snapshot.received);

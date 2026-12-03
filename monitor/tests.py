@@ -6,7 +6,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 
-from .models import Command, HeroLevel, Snapshot
+from .models import Command, HeroLevel, Setting, Snapshot
 
 TOKEN = "test-token"
 
@@ -216,3 +216,39 @@ class HeroLevelTests(TestCase):
         page = self.client.get(reverse("dashboard")).content.decode()
         self.assertIn('id="hero-list"', page)
         self.assertIn('"Champ"', page)
+
+
+@override_settings(BOT_TOKEN=TOKEN)
+class SettingTests(TestCase):
+    def setUp(self):
+        self.user = get_user_model().objects.create_user("me", password="pw-for-tests-123")
+        self.client.force_login(self.user)
+
+    def save(self, **body):
+        return self.client.post(reverse("setting_save"), data=json.dumps(body), content_type="application/json")
+
+    def bot(self, name, body="{}"):
+        return self.client.post(reverse(name), data=body, content_type="application/json",
+                                HTTP_AUTHORIZATION=f"Bearer {TOKEN}")
+
+    def test_default_off_and_toggle(self):
+        self.assertEqual(self.client.get(reverse("latest")).json()["settings"], {"donate_watch": False})
+        self.assertEqual(self.save(key="donate_watch", value=True).json()["settings"]["donate_watch"], True)
+        # The bot sees it in the report reply and from the settings endpoint
+        self.assertTrue(self.bot("api_status", '{"account": "sinner"}').json()["settings"]["donate_watch"])
+        self.assertTrue(self.bot("api_settings").json()["settings"]["donate_watch"])
+        self.save(key="donate_watch", value=False)
+        self.assertFalse(self.bot("api_settings").json()["settings"]["donate_watch"])
+        self.assertEqual(Setting.objects.count(), 1)
+
+    def test_rejects_bad_input(self):
+        self.assertEqual(self.save(key="format_disk", value=True).status_code, 400)
+        self.assertEqual(self.save(key="donate_watch", value="yes").status_code, 400)
+        self.assertEqual(self.save(key="donate_watch", value=1).status_code, 400)
+        self.assertFalse(Setting.objects.exists())
+
+    def test_auth(self):
+        self.client.logout()
+        self.assertEqual(self.save(key="donate_watch", value=True).status_code, 302)
+        response = self.client.post(reverse("api_settings"), HTTP_AUTHORIZATION="Bearer nope")
+        self.assertEqual(response.status_code, 401)

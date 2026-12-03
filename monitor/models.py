@@ -83,6 +83,32 @@ class Command(models.Model):
             cls.objects.filter(id__lte=cutoff[0]).exclude(status__in=[cls.PENDING, cls.CLAIMED]).delete()
 
 
+class Setting(models.Model):
+    """A bot setting toggled on the dashboard. The bot gets them back in the
+    reply to each status report (and fetches them before deciding how to wait).
+
+    Only keys in DEFAULTS exist; a key with no row has its default value.
+    """
+    DEFAULTS = {
+        # Instead of an idle wait, watch clan chat and donate (sinner.donate_watch)
+        "donate_watch": False,
+    }
+
+    key = models.CharField(max_length=50, unique=True)
+    value = models.JSONField()
+    updated = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.key} = {self.value!r}"
+
+    @classmethod
+    def current(cls):
+        values = dict(cls.DEFAULTS)
+        for setting in cls.objects.filter(key__in=cls.DEFAULTS):
+            values[setting.key] = setting.value
+        return values
+
+
 class HeroLevel(models.Model):
     """A hero's current and target level for one account, entered on the dashboard."""
     HEROES = [

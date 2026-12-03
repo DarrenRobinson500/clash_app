@@ -10,7 +10,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from .models import Command, HeroLevel, Snapshot
+from .models import Command, HeroLevel, Setting, Snapshot
 
 MAX_PAYLOAD_BYTES = 64 * 1024
 MAX_RESULT_CHARS = 2000
@@ -56,7 +56,16 @@ def api_status(request):
         return error
     snapshot = Snapshot.objects.create(data=data)
     Snapshot.prune()
-    return JsonResponse({"ok": True, "id": snapshot.id})
+    return JsonResponse({"ok": True, "id": snapshot.id, "settings": Setting.current()})
+
+
+@csrf_exempt
+@require_POST
+def api_settings(request):
+    """Bot -> server: current settings (fetched just before the bot decides how to wait)."""
+    if not _bot_authorised(request):
+        return _unauthorised()
+    return JsonResponse({"settings": Setting.current()})
 
 
 @csrf_exempt
@@ -134,7 +143,24 @@ def latest(request):
     return JsonResponse({
         "snapshot": _snapshot_dict(Snapshot.objects.first()),
         "commands": [c.as_dict() for c in Command.objects.all()[:5]],
+        "settings": Setting.current(),
     })
+
+
+@login_required
+@require_POST
+def setting_save(request):
+    """Change one setting: {key, value}. Only known keys; value must match the default's type."""
+    data, error = _json_body(request)
+    if error:
+        return error
+    key, value = data.get("key"), data.get("value")
+    if key not in Setting.DEFAULTS:
+        return JsonResponse({"error": f"unknown setting {key!r}"}, status=400)
+    if type(value) is not type(Setting.DEFAULTS[key]):
+        return JsonResponse({"error": f"{key} must be {type(Setting.DEFAULTS[key]).__name__}"}, status=400)
+    Setting.objects.update_or_create(key=key, defaults={"value": value})
+    return JsonResponse({"settings": Setting.current()})
 
 
 def _advertised(snapshot):
