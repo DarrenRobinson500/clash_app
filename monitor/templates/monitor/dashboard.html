@@ -45,6 +45,7 @@
   .meter.full i b { background: var(--ok); }
   .meter.low i b { background: var(--warn); }
   .status td.next { white-space: normal; min-width: 120px; color: var(--muted); }
+  .status .next-button { font-size: 12px; padding: 2px 8px; text-align: left; }
 
   .tabs { display: flex; flex-wrap: wrap; gap: 2px; border-bottom: 1px solid var(--border);
           margin-bottom: 10px; }
@@ -229,8 +230,19 @@
     waitButton.hidden = !actions.some(a => a.id === "wait");
   }
 
+  // Actions with their own buttons elsewhere: Wait in the Bot box, the skips
+  // as the Next build buttons in the status table.
+  const OWN_BUTTONS = new Set(["wait", "skip_build", "skip_build_b"]);
+  let botActionIds = new Set();
+
   function renderActions(actions, accounts, current) {
     renderWaitButton(actions);
+    const ids = new Set(actions.map(a => a.id));
+    if (["skip_build", "skip_build_b"].some(id => ids.has(id) !== botActionIds.has(id))) {
+      botActionIds = ids;
+      renderStatus();  // the Next build buttons depend on these
+    }
+    botActionIds = ids;
     const key = JSON.stringify([actions, accounts, current]);
     if (key === actionsKey) return;  // unchanged; don't rebuild under the user's finger
     actionsKey = key;
@@ -246,7 +258,7 @@
     const groups = new Map();
     const globals = [];
     for (const action of actions) {
-      if (action.id === "wait") continue;  // has its own button in the Bot box
+      if (OWN_BUTTONS.has(action.id)) continue;  // shown elsewhere, not in this box
       if (!action.per_account) { globals.push(action); continue; }
       const name = action.group || "Actions";
       if (!groups.has(name)) groups.set(name, []);
@@ -509,6 +521,17 @@
     return make("i", { className: `dot ${cls}`, title, role: "img", ariaLabel: title });
   }
 
+  // The next build, as a button that skips it (moves the bot on to the
+  // following item in that base's build list). Plain text for an older bot.
+  function nextCell(r) {
+    const action = r.base === 2 ? "skip_build_b" : "skip_build";
+    if (!r.next || !botActionIds.has(action)) return make("td", { className: "next", textContent: r.next || "—" });
+    const button = make("button", { type: "button", className: "next-button", textContent: r.next,
+                                    title: "Skip this build: the bot moves on to the next one in the list" });
+    button.addEventListener("click", () => queue(action, r.account, button));
+    return make("td", { className: "next" }, [button]);
+  }
+
   function renderStatus() {
     const box = el("status");
     if (!Array.isArray(statusRows)) {
@@ -528,7 +551,7 @@
       timeCell(r.build),
       timeCell(r.research),
       pctCell(r.gold), pctCell(r.elixir), pctCell(r.dark), pctCell(r.overall, true),
-      make("td", { className: "next", textContent: r.next || "—" }),
+      nextCell(r),
     ]));
     box.replaceChildren(make("table", { className: "status" }, [
       make("thead", {}, [make("tr", {}, head.map(h => make("th", { className: numeric.has(h) ? "num" : "", textContent: h })))]),
