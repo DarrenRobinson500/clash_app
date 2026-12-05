@@ -38,12 +38,7 @@
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px;
          vertical-align: 1px; background: var(--ok); }
   .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
-  .meter { display: inline-flex; align-items: center; gap: 6px; }
-  .meter i { display: block; width: 44px; height: 5px; border-radius: 3px; background: var(--border);
-             overflow: hidden; }
-  .meter i b { display: block; height: 100%; background: var(--accent); }
-  .meter.full i b { background: var(--ok); }
-  .meter.low i b { background: var(--warn); }
+  .status td.overall { font-weight: 600; }
   .status td.next { white-space: normal; min-width: 120px; color: var(--muted); }
   .status .next-button { font-size: 12px; padding: 2px 8px; text-align: left; }
 
@@ -498,15 +493,9 @@
     return cell;
   }
 
-  function pctCell(value, colour = false) {
+  function pctCell(value, overall = false) {
     if (value === null || value === undefined) return make("td", { className: "num muted", textContent: "—" });
-    const pct = Math.round(value * 100);
-    const bar = make("b");
-    bar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
-    const cls = colour ? (value >= LOW ? " full" : " low") : "";
-    return make("td", { className: "num" }, [
-      make("span", { className: "meter" + cls }, [make("span", { textContent: `${pct}%` }), make("i", {}, [bar])]),
-    ]);
+    return make("td", { className: "num" + (overall ? " overall" : ""), textContent: `${Math.round(value * 100)}%` });
   }
 
   // Red: war attack needed (home only). Amber: resources below 80% overall,
@@ -543,15 +532,15 @@
     }
     if (!statusRows.length) { box.className = "muted"; box.textContent = "No bases reported."; return; }
     box.className = "table-wrap";
-    const head = ["Base", "Build", "Lab", "Gold", "Elixir", "Dark", "Overall", "Next build"];
-    const numeric = new Set(["Gold", "Elixir", "Dark", "Overall"]);
+    const head = ["Base", "Build", "Lab", "Next", "Overall", "Gold", "Elixir", "Dark"];
+    const numeric = new Set(["Overall", "Gold", "Elixir", "Dark"]);
     const rows = statusRows.map(r => make("tr", {}, [
       make("td", { className: "base" }, [statusDot(r), make("strong", { textContent: r.account }),
                                          make("span", { textContent: r.base === 2 ? "builder" : "home" })]),
       timeCell(r.build),
       timeCell(r.research),
-      pctCell(r.gold), pctCell(r.elixir), pctCell(r.dark), pctCell(r.overall, true),
       nextCell(r),
+      pctCell(r.overall, true), pctCell(r.gold), pctCell(r.elixir), pctCell(r.dark),
     ]));
     box.replaceChildren(make("table", { className: "status" }, [
       make("thead", {}, [make("tr", {}, head.map(h => make("th", { className: numeric.has(h) ? "num" : "", textContent: h })))]),
